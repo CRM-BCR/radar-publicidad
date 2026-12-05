@@ -14,6 +14,7 @@ input[type=checkbox]{width:auto}textarea{min-height:180px;resize:vertical}
 button{background:var(--acc);color:#10140a;border:0;border-radius:8px;padding:10px 16px;font:600 .95rem system-ui;cursor:pointer;margin:10px 8px 0 0}
 button.sec{background:transparent;color:var(--text);border:1px solid var(--line)}button:disabled{opacity:.5}
 nav button{margin-top:0}.mute{color:var(--mute);font-size:.9rem}pre{white-space:pre-wrap;word-break:break-word;font:inherit;max-height:160px;overflow:auto;margin:8px 0}
+.pw{position:relative}.pw input{padding-right:52px}.pw button{position:absolute;right:4px;top:50%;transform:translateY(-50%);margin:0;padding:4px 10px;background:transparent;font-size:1.2rem;color:var(--text)}.pw button[aria-pressed=true]{background:var(--line)}
 header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}[hidden]{display:none!important}#msg{color:#ffb86b;min-height:1.5em}
 </style>
 </head>
@@ -88,7 +89,7 @@ async function mostrar(session){
   if(r.data.debe_cambiar){$('app').hidden=true;$('cambio').hidden=false;return msg()}
   $('cambio').hidden=true;usuario=id;msg();$('hola').textContent='Hola, '+r.data.nombre;$('app').hidden=false;vista('mis');cargar();
 }
-$('login').onsubmit=async e=>{e.preventDefault();msg('Entrando…');const r=await db.auth.signInWithPassword({email:$('email').value,password:$('pass').value});msg(r.error?'No se pudo entrar. Revisa el correo y la contraseña.':'');if(!r.error)$('pass').value=''};
+$('login').onsubmit=async e=>{e.preventDefault();msg('Entrando…');const r=await db.auth.signInWithPassword({email:$('email').value,password:$('pass').value});msg(!r.error?'':r.error.code==='email_provider_disabled'?'El acceso por correo está desactivado en Supabase. Avisa al administrador.':r.error.code==='invalid_credentials'?'No se pudo entrar. Revisa el correo y la contraseña.':'No se pudo entrar: '+r.error.message);if(!r.error)$('pass').value=''};
 $('salir').onclick=async()=>{msg();await db.auth.signOut()};
 $('cambio').onsubmit=async e=>{e.preventDefault();const p=$('n1').value;if(p!==$('n2').value)return msg('Las contraseñas no coinciden.');$('cambiar').disabled=true;msg('Guardando…');
 const u=await db.auth.updateUser({password:p});
@@ -97,6 +98,8 @@ const c=await db.rpc('radar_confirmar_cambio');$('cambiar').disabled=false;
 if(c.error||c.data!==true)return msg('Usa una contraseña distinta a la temporal e inténtalo de nuevo.');
 $('cambio').reset();await mostrar((await db.auth.getSession()).data.session);msg('Contraseña actualizada.')};
 $('cancelar').onclick=limpiar;
+for(const i of document.querySelectorAll('input[type=password]')){const w=el('div',null,'pw'),b=el('button','👁');b.type='button';i.before(w);w.append(i,b);
+const ver=v=>{i.type=v?'text':'password';b.setAttribute('aria-pressed',v);b.setAttribute('aria-label',v?'Ocultar contraseña':'Mostrar contraseña')};ver(false);b.onclick=()=>ver(i.type==='password');i.form.addEventListener('reset',()=>ver(false));i.form.addEventListener('submit',()=>ver(false))}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>vista(b.dataset.v));
 $('archivo').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const t=f.name.toLowerCase().endsWith('.docx')?(await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()})).value:await f.text();if(t.length>60000)return msg('El archivo es demasiado largo (máximo 60.000 caracteres). Divídelo en partes.');$('contenido').value=t;if(!$('titulo').value)$('titulo').value=f.name.replace(/\.[^.]+$/,'').slice(0,150);$('tipo').value='manual';msg('Archivo leído. Revísalo y pulsa Guardar.')}catch{msg('No se pudo leer el archivo.')}};
 $('form').onsubmit=async e=>{e.preventDefault();$('guardar').disabled=true;const d={tipo:$('tipo').value,titulo:$('titulo').value.trim(),contenido:$('contenido').value.trim(),activa:$('activa').checked,actualizado_en:new Date().toISOString()};const r=editando?await db.from('radar_instrucciones').update(d).eq('id',editando):await db.from('radar_instrucciones').insert(d);$('guardar').disabled=false;if(r.error)return msg('No se guardó: '+r.error.message);limpiar();msg('Guardado.');cargar()};
