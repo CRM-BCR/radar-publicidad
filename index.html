@@ -29,6 +29,13 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px;fl
 <p class="mute">Las cuentas las crea el administrador.</p>
 </form>
 
+<form id="cambio" class="card" hidden>
+<strong>Cambia tu contraseña temporal para continuar</strong>
+<label for="n1">Contraseña nueva (mínimo 8 caracteres)</label><input id="n1" type="password" required minlength="8" autocomplete="new-password">
+<label for="n2">Repite la contraseña nueva</label><input id="n2" type="password" required minlength="8" autocomplete="new-password">
+<button id="cambiar">Guardar contraseña</button>
+</form>
+
 <section id="app" hidden>
 <p id="hola" class="mute"></p>
 <nav><button data-v="mis">Mis instrucciones</button><button data-v="base" class="sec">Instrucciones base</button><button data-v="prox" class="sec">Próximos módulos</button></nav>
@@ -74,14 +81,21 @@ async function cargar(){
 async function mostrar(session){
   const id=session?.user?.id||null;
   $('login').hidden=!!id;$('salir').hidden=!id;
-  if(!id){usuario=null;$('app').hidden=true;limpiar();$('lista').replaceChildren();$('blista').replaceChildren();return}
+  if(!id){usuario=null;$('cambio').hidden=true;$('cambio').reset();$('app').hidden=true;limpiar();$('lista').replaceChildren();$('blista').replaceChildren();return}
   if(id===usuario)return;
-  const r=await db.from('radar_usuarios').select('nombre,activo').eq('user_id',id).maybeSingle();
+  const r=await db.from('radar_usuarios').select('nombre,activo,debe_cambiar').eq('user_id',id).maybeSingle();
   if(r.error||!r.data?.activo){$('app').hidden=true;return msg(r.error?r.error.message:'Tu cuenta aún no está activada en esta app. Avisa al administrador.')}
-  usuario=id;msg();$('hola').textContent='Hola, '+r.data.nombre;$('app').hidden=false;vista('mis');cargar();
+  if(r.data.debe_cambiar){$('app').hidden=true;$('cambio').hidden=false;return msg()}
+  $('cambio').hidden=true;usuario=id;msg();$('hola').textContent='Hola, '+r.data.nombre;$('app').hidden=false;vista('mis');cargar();
 }
 $('login').onsubmit=async e=>{e.preventDefault();msg('Entrando…');const r=await db.auth.signInWithPassword({email:$('email').value,password:$('pass').value});msg(r.error?'No se pudo entrar. Revisa el correo y la contraseña.':'');if(!r.error)$('pass').value=''};
 $('salir').onclick=async()=>{msg();await db.auth.signOut()};
+$('cambio').onsubmit=async e=>{e.preventDefault();const p=$('n1').value;if(p!==$('n2').value)return msg('Las contraseñas no coinciden.');$('cambiar').disabled=true;msg('Guardando…');
+const u=await db.auth.updateUser({password:p});
+if(u.error&&u.error.code!=='same_password'){$('cambiar').disabled=false;return msg('No se pudo cambiar: '+u.error.message)}
+const c=await db.rpc('radar_confirmar_cambio');$('cambiar').disabled=false;
+if(c.error||c.data!==true)return msg('Usa una contraseña distinta a la temporal e inténtalo de nuevo.');
+$('cambio').reset();await mostrar((await db.auth.getSession()).data.session);msg('Contraseña actualizada.')};
 $('cancelar').onclick=limpiar;
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>vista(b.dataset.v));
 $('archivo').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const t=f.name.toLowerCase().endsWith('.docx')?(await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()})).value:await f.text();if(t.length>60000)return msg('El archivo es demasiado largo (máximo 60.000 caracteres). Divídelo en partes.');$('contenido').value=t;if(!$('titulo').value)$('titulo').value=f.name.replace(/\.[^.]+$/,'').slice(0,150);$('tipo').value='manual';msg('Archivo leído. Revísalo y pulsa Guardar.')}catch{msg('No se pudo leer el archivo.')}};
