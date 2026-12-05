@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Radar y Publicidad</title>
+<style>
+:root{--bg:#0e1116;--card:#171c24;--line:#2a323f;--text:#e9edf3;--mute:#98a3b3;--acc:#c6f24e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:20px 16px 60px}h1{font-size:1.4rem}h2{font-size:1.1rem;margin-top:28px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:12px 0;overflow-wrap:anywhere}
+label{display:block;margin:10px 0 4px;color:var(--mute);font-size:.9rem}
+input,select,textarea{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
+input[type=checkbox]{width:auto}textarea{min-height:180px;resize:vertical}
+button{background:var(--acc);color:#10140a;border:0;border-radius:8px;padding:10px 16px;font:600 .95rem system-ui;cursor:pointer;margin:10px 8px 0 0}
+button.sec{background:transparent;color:var(--text);border:1px solid var(--line)}button:disabled{opacity:.5}
+nav button{margin-top:0}.mute{color:var(--mute);font-size:.9rem}pre{white-space:pre-wrap;word-break:break-word;font:inherit;max-height:160px;overflow:auto;margin:8px 0}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}[hidden]{display:none!important}#msg{color:#ffb86b;min-height:1.5em}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Radar y Generador de Publicidad</h1><button id="salir" class="sec" hidden>Salir</button></header>
+<div id="msg" role="status"></div>
+
+<form id="login" class="card" hidden>
+<label for="email">Correo</label><input id="email" type="email" required autocomplete="username">
+<label for="pass">Contraseña</label><input id="pass" type="password" required autocomplete="current-password">
+<button>Entrar</button>
+<p class="mute">Las cuentas las crea el administrador.</p>
+</form>
+
+<section id="app" hidden>
+<p id="hola" class="mute"></p>
+<nav><button data-v="mis">Mis instrucciones</button><button data-v="base" class="sec">Instrucciones base</button><button data-v="prox" class="sec">Próximos módulos</button></nav>
+
+<div id="v-mis">
+<form id="form" class="card">
+<strong id="ftitulo">Nueva instrucción</strong>
+<label for="tipo">Tipo</label>
+<select id="tipo"><option value="manual">Manual</option><option value="flujo">Mi flujo de trabajo</option><option value="funciona">Qué me funciona</option><option value="no_funciona">Qué no me funciona</option><option value="otra">Otra</option></select>
+<label for="titulo">Título</label><input id="titulo" required maxlength="150">
+<label for="archivo">Cargar desde archivo (.docx, .txt o .md), opcional</label><input id="archivo" type="file" accept=".docx,.txt,.md">
+<label for="contenido">Contenido</label><textarea id="contenido" required maxlength="60000"></textarea>
+<label><input id="activa" type="checkbox" checked> Activa (los agentes la tomarán en cuenta)</label>
+<button id="guardar">Guardar</button><button type="button" id="cancelar" class="sec">Limpiar</button>
+</form>
+<div id="lista"></div>
+</div>
+<div id="v-base" hidden><p class="mute">Punto de partida para todos. Copia la que quieras y adáptala: tus cambios no afectan a los demás.</p><div id="blista"></div></div>
+<div id="v-prox" hidden class="card"><p>Todavía en construcción: Producción por tema (con Gemini), Consultor de marketing, Creador de agentes, Analista de CSV y Radar.</p></div>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mammoth@1.11.0/mammoth.browser.min.js"></script>
+<script>
+// Clave publicable: puede estar en el navegador. El acceso lo limitan las reglas RLS.
+const db = supabase.createClient('https://mchlteunhcjzuetzyajz.supabase.co','sb_publishable_S5LJcX40QJ8HPVIRU7l75w_LYNzVWQk');
+const $ = id => document.getElementById(id);
+const TIPOS = {manual:'Manual',flujo:'Flujo',funciona:'Funciona',no_funciona:'No funciona',otra:'Otra'};
+let editando = null, usuario = null;
+const msg = t => $('msg').textContent = t || '';
+function el(tag, text, cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+function boton(t, fn){const b=el('button',t,'sec');b.type='button';b.onclick=fn;return b}
+function vista(v){for(const n of ['mis','base','prox'])$('v-'+n).hidden=n!==v;document.querySelectorAll('nav button').forEach(b=>b.className=b.dataset.v===v?'':'sec')}
+function limpiar(){editando=null;$('form').reset();$('ftitulo').textContent='Nueva instrucción'}
+function llenar(x,id){editando=id;$('tipo').value=x.tipo;$('titulo').value=x.titulo;$('contenido').value=x.contenido;$('activa').checked=x.activa!==false;$('archivo').value='';$('ftitulo').textContent=id?'Editando instrucción':'Copia de una instrucción base';vista('mis');$('form').scrollIntoView()}
+function tarjeta(x){const c=el('div',null,'card');c.append(el('strong',x.titulo),el('div',TIPOS[x.tipo]+(x.activa===false?' · desactivada':''),'mute'),el('pre',x.contenido));return c}
+async function cargar(){
+  const [m,b]=await Promise.all([db.from('radar_instrucciones').select('*').order('creado_en'),db.from('radar_base').select('*').order('id')]);
+  if(m.error||b.error)return msg('No se pudieron cargar las instrucciones: '+(m.error||b.error).message);
+  $('lista').replaceChildren(...(m.data.length?m.data.map(x=>{const c=tarjeta(x);c.append(boton('Editar',()=>llenar(x,x.id)),boton('Borrar',async()=>{if(!confirm('¿Borrar "'+x.titulo+'"?'))return;const r=await db.from('radar_instrucciones').delete().eq('id',x.id);if(r.error)return msg(r.error.message);if(editando===x.id)limpiar();cargar()}));return c}):[el('p','Aún no tienes instrucciones. Carga tu manual o escribe tu forma de trabajar.','mute')]));
+  $('blista').replaceChildren(...b.data.map(x=>{const c=tarjeta(x);c.append(boton('Copiar y adaptar',()=>llenar(x,null)));return c}));
+}
+async function mostrar(session){
+  const id=session?.user?.id||null;
+  $('login').hidden=!!id;$('salir').hidden=!id;
+  if(!id){usuario=null;$('app').hidden=true;limpiar();$('lista').replaceChildren();$('blista').replaceChildren();return}
+  if(id===usuario)return;
+  const r=await db.from('radar_usuarios').select('nombre,activo').eq('user_id',id).maybeSingle();
+  if(r.error||!r.data?.activo){$('app').hidden=true;return msg(r.error?r.error.message:'Tu cuenta aún no está activada en esta app. Avisa al administrador.')}
+  usuario=id;msg();$('hola').textContent='Hola, '+r.data.nombre;$('app').hidden=false;vista('mis');cargar();
+}
+$('login').onsubmit=async e=>{e.preventDefault();msg('Entrando…');const r=await db.auth.signInWithPassword({email:$('email').value,password:$('pass').value});msg(r.error?'No se pudo entrar. Revisa el correo y la contraseña.':'');if(!r.error)$('pass').value=''};
+$('salir').onclick=async()=>{msg();await db.auth.signOut()};
+$('cancelar').onclick=limpiar;
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>vista(b.dataset.v));
+$('archivo').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const t=f.name.toLowerCase().endsWith('.docx')?(await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()})).value:await f.text();if(t.length>60000)return msg('El archivo es demasiado largo (máximo 60.000 caracteres). Divídelo en partes.');$('contenido').value=t;if(!$('titulo').value)$('titulo').value=f.name.replace(/\.[^.]+$/,'').slice(0,150);$('tipo').value='manual';msg('Archivo leído. Revísalo y pulsa Guardar.')}catch{msg('No se pudo leer el archivo.')}};
+$('form').onsubmit=async e=>{e.preventDefault();$('guardar').disabled=true;const d={tipo:$('tipo').value,titulo:$('titulo').value.trim(),contenido:$('contenido').value.trim(),activa:$('activa').checked,actualizado_en:new Date().toISOString()};const r=editando?await db.from('radar_instrucciones').update(d).eq('id',editando):await db.from('radar_instrucciones').insert(d);$('guardar').disabled=false;if(r.error)return msg('No se guardó: '+r.error.message);limpiar();msg('Guardado.');cargar()};
+db.auth.onAuthStateChange((_e,s)=>setTimeout(()=>mostrar(s),0));
+</script>
+</body>
+</html>
