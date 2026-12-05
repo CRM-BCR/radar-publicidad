@@ -10,12 +10,12 @@ main{max-width:760px;margin:0 auto;padding:20px 16px 60px}h1{font-size:1.4rem}h2
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:12px 0;overflow-wrap:anywhere}
 label{display:block;margin:10px 0 4px;color:var(--mute);font-size:.9rem}
 input,select,textarea{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
-input[type=checkbox]{width:auto}textarea{min-height:180px;resize:vertical}
+input[type=checkbox]{width:auto}textarea{min-height:180px;resize:vertical}textarea.bajo{min-height:80px}pre.todo{max-height:none}label.op{display:flex;gap:10px;align-items:flex-start;color:var(--text)}
 button{background:var(--acc);color:#10140a;border:0;border-radius:8px;padding:10px 16px;font:600 .95rem system-ui;cursor:pointer;margin:10px 8px 0 0}
 button.sec{background:transparent;color:var(--text);border:1px solid var(--line)}button:disabled{opacity:.5}
 nav button{margin-top:0}.mute{color:var(--mute);font-size:.9rem}pre{white-space:pre-wrap;word-break:break-word;font:inherit;max-height:160px;overflow:auto;margin:8px 0}
 .pw{position:relative}.pw input{padding-right:52px}.pw button{position:absolute;right:4px;top:50%;transform:translateY(-50%);margin:0;padding:4px 10px;background:transparent;font-size:1.2rem;color:var(--text)}.pw button[aria-pressed=true]{background:var(--line)}
-header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}[hidden]{display:none!important}#msg{color:#ffb86b;min-height:1.5em}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}[hidden]{display:none!important}#msg{color:#ffb86b;min-height:1.5em;position:sticky;top:0;background:var(--bg);z-index:2}
 </style>
 </head>
 <body>
@@ -39,23 +39,48 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px;fl
 
 <section id="app" hidden>
 <p id="hola" class="mute"></p>
-<nav><button data-v="mis">Mis instrucciones</button><button data-v="base" class="sec">Instrucciones base</button><button data-v="prox" class="sec">Próximos módulos</button></nav>
+<nav><button data-v="crear">Crear</button><button data-v="consultor" class="sec">Consultor</button><button data-v="mis" class="sec">Mi manual</button></nav>
 
-<div id="v-mis">
-<form id="form" class="card">
+<div id="v-crear">
+<form id="fop" class="card">
+<strong>1. Buscar oportunidades</strong>
+<label for="radar">Informe del radar (opcional: si no hay, no cargues nada)</label><input id="radar" type="file" accept=".docx,.txt,.md,.csv,.pdf">
+<label for="csv">Tus CSV (Meta Business Suite y Ad Manager)</label><input id="csv" type="file" accept=".csv,.tsv,.txt" multiple required>
+<button>Analizar</button>
+</form>
+<div id="ops"></div>
+<form id="fpr" class="card">
+<strong>2. Crear la pieza</strong>
+<label for="tema">Tema</label><input id="tema" required maxlength="300">
+<label for="angulo">Ángulo (opcional)</label><input id="angulo" maxlength="600">
+<label for="notas">Notas o enlace de tu artículo (opcional)</label><textarea id="notas" class="bajo" maxlength="4000"></textarea>
+<button>Generar</button>
+</form>
+<div id="pieza"></div>
+<h2>Historial</h2><div id="hist"></div>
+</div>
+
+<div id="v-consultor" hidden>
+<form id="fco" class="card">
+<strong>Consultor de marketing</strong>
+<label for="ctexto">Pega tu resultado: texto publicado, métricas, comentarios</label><textarea id="ctexto" maxlength="40000"></textarea>
+<label for="cfile">Imagen o PDF (opcional, máximo 4 MB)</label><input id="cfile" type="file" accept="image/png,image/jpeg,image/webp,application/pdf">
+<button>Revisar</button>
+</form>
+<div id="sug"></div><div id="sol"></div>
+</div>
+
+<div id="v-mis" hidden>
+<button type="button" id="nueva">Añadir instrucción</button>
+<form id="form" class="card" hidden>
 <strong id="ftitulo">Nueva instrucción</strong>
-<label for="tipo">Tipo</label>
-<select id="tipo"><option value="manual">Manual</option><option value="flujo">Mi flujo de trabajo</option><option value="funciona">Qué me funciona</option><option value="no_funciona">Qué no me funciona</option><option value="otra">Otra</option></select>
 <label for="titulo">Título</label><input id="titulo" required maxlength="150">
 <label for="archivo">Cargar desde archivo (.docx, .txt o .md), opcional</label><input id="archivo" type="file" accept=".docx,.txt,.md">
 <label for="contenido">Contenido</label><textarea id="contenido" required maxlength="60000"></textarea>
-<label><input id="activa" type="checkbox" checked> Activa (los agentes la tomarán en cuenta)</label>
-<button id="guardar">Guardar</button><button type="button" id="cancelar" class="sec">Limpiar</button>
+<button id="guardar">Guardar</button><button type="button" id="cancelar" class="sec">Cancelar</button>
 </form>
 <div id="lista"></div>
 </div>
-<div id="v-base" hidden><p class="mute">Punto de partida para todos. Copia la que quieras y adáptala: tus cambios no afectan a los demás.</p><div id="blista"></div></div>
-<div id="v-prox" hidden class="card"><p>Todavía en construcción: Producción por tema (con Gemini), Consultor de marketing, Creador de agentes, Analista de CSV y Radar.</p></div>
 </section>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.3/dist/umd/supabase.js"></script>
@@ -64,30 +89,44 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px;fl
 // Clave publicable: puede estar en el navegador. El acceso lo limitan las reglas RLS.
 const db = supabase.createClient('https://bjfwastcdortcqoisjpv.supabase.co','sb_publishable_qMGj6y1WePCDGg3SCU9ZZg_Dg7hfRop');
 const $ = id => document.getElementById(id);
-const TIPOS = {manual:'Manual',flujo:'Flujo',funciona:'Funciona',no_funciona:'No funciona',otra:'Otra'};
-let editando = null, usuario = null;
+let editando = null, usuario = null, textoConsulta = '';
 const msg = t => $('msg').textContent = t || '';
 function el(tag, text, cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
 function boton(t, fn){const b=el('button',t,'sec');b.type='button';b.onclick=fn;return b}
-function vista(v){for(const n of ['mis','base','prox'])$('v-'+n).hidden=n!==v;document.querySelectorAll('nav button').forEach(b=>b.className=b.dataset.v===v?'':'sec')}
-function limpiar(){editando=null;$('form').reset();$('ftitulo').textContent='Nueva instrucción'}
-function llenar(x,id){editando=id;$('tipo').value=x.tipo;$('titulo').value=x.titulo;$('contenido').value=x.contenido;$('activa').checked=x.activa!==false;$('archivo').value='';$('ftitulo').textContent=id?'Editando instrucción':'Copia de una instrucción base';vista('mis');$('form').scrollIntoView()}
-function tarjeta(x){const c=el('div',null,'card');c.append(el('strong',x.titulo),el('div',TIPOS[x.tipo]+(x.activa===false?' · desactivada':''),'mute'),el('pre',x.contenido));return c}
+function vista(v){for(const n of ['crear','consultor','mis'])$('v-'+n).hidden=n!==v;document.querySelectorAll('nav button').forEach(b=>b.className=b.dataset.v===v?'':'sec')}
+function limpiar(){editando=null;$('form').reset();$('form').hidden=true;$('nueva').hidden=false;$('ftitulo').textContent='Nueva instrucción'}
+function abrir(){$('form').hidden=false;$('nueva').hidden=true;$('form').scrollIntoView()}
+function llenar(x){limpiar();editando=x.id;$('titulo').value=x.titulo;$('contenido').value=x.contenido;$('ftitulo').textContent='Editando instrucción';abrir()}
+const NOMBRES={resumen:'Resumen',mejoras:'Puntos de mejora',limitaciones:'Limitaciones',formato:'Formato',angulo:'Ángulo',prompts_imagenes:'Prompts de imágenes',escena:'Escena',prompt:'Prompt',guion:'Guion',voz_en_off:'Voz en off',capcut:'Pautas para CapCut',descripcion:'Descripción',primer_comentario:'Primer comentario',horario:'Horario sugerido',verificar:'Verifica antes de publicar',revision:'Revisión',valoracion:'Valoración',titulo:'Título',tipo:'Tipo',contenido:'Contenido'};
+const nombre=k=>NOMBRES[k]||k.replace(/_/g,' ');
+function plano(v){if(Array.isArray(v))return v.map(x=>typeof x==='object'&&x?plano(x):'• '+x).join('\n\n');if(v&&typeof v==='object')return Object.entries(v).map(([k,x])=>nombre(k)+': '+plano(x)).join('\n');return String(v??'')}
+function copiar(t){const b=boton('Copiar',async()=>{try{await navigator.clipboard.writeText(t);b.textContent='Copiado'}catch{b.textContent='Selecciona y copia a mano'}setTimeout(()=>b.textContent='Copiar',2000)});return b}
+function bloque(titulo,valor){const t=plano(valor),c=el('div',null,'card');c.append(el('strong',titulo),el('pre',t,'todo'),copiar(t));return c}
+function bloques(o){const l=[];for(const [k,v] of Object.entries(o||{})){if(!v||(Array.isArray(v)&&!v.length))continue;if((k==='prompts_imagenes'||k==='soluciones')&&Array.isArray(v))v.forEach((x,i)=>l.push(k==='soluciones'?bloque(x.titulo||'Solución '+(i+1),x.contenido):bloque('Prompt de imagen '+(i+1)+(x.escena?': '+x.escena:''),x.prompt)));else l.push(bloque(nombre(k),v))}return l}
+async function ia(cuerpo,boton_){boton_.disabled=true;const t=boton_.textContent;boton_.textContent='Trabajando…';msg('La IA está trabajando; puede tardar un minuto.');
+try{const r=await db.functions.invoke('radar-ia',{body:cuerpo});if(r.error){let m=r.error.message;try{m=(await r.error.context.json()).error||m}catch{}msg(m);return null}msg(r.data.aviso);return r.data.resultado}
+catch(e){msg('No se pudo completar: '+e.message);return null}finally{boton_.disabled=false;boton_.textContent=t}}
+async function leerTexto(f){const n=f.name.toLowerCase();if(n.endsWith('.docx'))return (await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()})).value;const b=new Uint8Array(await f.arrayBuffer());const cod=b[0]===255&&b[1]===254?'utf-16le':b[0]===254&&b[1]===255?'utf-16be':'utf-8';let t=new TextDecoder(cod).decode(b);if(cod==='utf-8'&&t.includes('�'))t=new TextDecoder('windows-1252').decode(b);return t}
+function adjunto(f){if(f.size>4*1024*1024)throw new Error('El archivo supera 4 MB.');return new Promise((ok,mal)=>{const r=new FileReader();r.onload=()=>ok({mime:f.type,data:r.result.split(',')[1]});r.onerror=()=>mal(r.error);r.readAsDataURL(f)})}
+function oportunidades(res){const l=[];if(res.resumen)l.push(bloque('Resumen',res.resumen));for(const o of res.oportunidades||[]){const c=el('div',null,'card');c.append(el('strong',o.tema),el('div','Origen: '+o.origen+' · Prioridad: '+o.prioridad,'mute'),el('pre',plano({angulo:o.angulo,motivo:o.motivo,diferencia:o.diferencia,verificar:o.verificar}),'todo'),boton('Usar este tema',()=>{$('tema').value=o.tema;$('angulo').value=o.angulo;$('fpr').dataset.origen=o.origen;$('fpr').scrollIntoView()}));l.push(c)}for(const k of ['mejoras','limitaciones'])if(res[k]?.length)l.push(bloque(nombre(k),res[k]));$('ops').replaceChildren(...l)}
+async function historial(){const r=await db.from('radar_piezas').select('*').order('creado_en',{ascending:false}).limit(50);if(r.error)return msg('No se pudo cargar el historial.');
+$('hist').replaceChildren(...(r.data.length?r.data.map(x=>{const c=el('div',null,'card');c.append(el('strong',x.tema),el('div',new Date(x.creado_en).toLocaleDateString('es')+' · '+x.angulo,'mute'),boton('Ver',()=>{$('pieza').replaceChildren(...bloques(x.resultado));$('pieza').scrollIntoView()}),boton('Borrar',async()=>{if(!confirm('¿Borrar esta pieza? La IA ya no la tendrá en cuenta para evitar repetirla.'))return;await db.from('radar_piezas').delete().eq('id',x.id);historial()}));return c}):[el('p','Aquí quedarán tus piezas, para no repetirlas.','mute')]))}
 async function cargar(){
-  const [m,b]=await Promise.all([db.from('radar_instrucciones').select('*').order('creado_en'),db.from('radar_base').select('*').order('id')]);
-  if(m.error||b.error)return msg('No se pudieron cargar las instrucciones: '+(m.error||b.error).message);
-  $('lista').replaceChildren(...(m.data.length?m.data.map(x=>{const c=tarjeta(x);c.append(boton('Editar',()=>llenar(x,x.id)),boton('Borrar',async()=>{if(!confirm('¿Borrar "'+x.titulo+'"?'))return;const r=await db.from('radar_instrucciones').delete().eq('id',x.id);if(r.error)return msg(r.error.message);if(editando===x.id)limpiar();cargar()}));return c}):[el('p','Aún no tienes instrucciones. Carga tu manual o escribe tu forma de trabajar.','mute')]));
-  $('blista').replaceChildren(...b.data.map(x=>{const c=tarjeta(x);c.append(boton('Copiar y adaptar',()=>llenar(x,null)));return c}));
+  historial();
+  const m=await db.from('radar_instrucciones').select('*').order('creado_en');
+  if(m.error)return msg('No se pudieron cargar las instrucciones: '+m.error.message);
+  $('lista').replaceChildren(...(m.data.length?m.data.map(x=>{const c=el('div',null,'card');c.append(el('strong',x.titulo),el('pre',x.contenido),boton('Editar',()=>llenar(x)),boton('Borrar',async()=>{if(!confirm('¿Borrar "'+x.titulo+'"?'))return;const r=await db.from('radar_instrucciones').delete().eq('id',x.id);if(r.error)return msg(r.error.message);if(editando===x.id)limpiar();cargar()}));return c}):[el('p','Aún no tienes instrucciones. Carga tu manual.','mute')]));
 }
+function salirLimpio(){for(const f of ['fop','fpr','fco'])$(f).reset();for(const d of ['ops','pieza','sug','sol','hist','lista'])$(d).replaceChildren();textoConsulta=''}
 async function mostrar(session){
   const id=session?.user?.id||null;
   $('login').hidden=!!id;$('salir').hidden=!id;
-  if(!id){usuario=null;$('cambio').hidden=true;$('cambio').reset();$('app').hidden=true;limpiar();$('lista').replaceChildren();$('blista').replaceChildren();return}
+  if(!id){usuario=null;$('cambio').hidden=true;$('cambio').reset();$('app').hidden=true;limpiar();salirLimpio();return}
   if(id===usuario)return;
   const r=await db.from('radar_usuarios').select('nombre,activo,debe_cambiar').eq('user_id',id).maybeSingle();
   if(r.error||!r.data?.activo){$('app').hidden=true;return msg(r.error?r.error.message:'Tu cuenta aún no está activada en esta app. Avisa al administrador.')}
   if(r.data.debe_cambiar){$('app').hidden=true;$('cambio').hidden=false;return msg()}
-  $('cambio').hidden=true;usuario=id;msg();$('hola').textContent='Hola, '+r.data.nombre;$('app').hidden=false;vista('mis');cargar();
+  $('cambio').hidden=true;usuario=id;msg();$('hola').textContent='Hola, '+r.data.nombre;$('app').hidden=false;vista('crear');cargar();
 }
 $('login').onsubmit=async e=>{e.preventDefault();msg('Entrando…');const r=await db.auth.signInWithPassword({email:$('email').value,password:$('pass').value});msg(!r.error?'':r.error.code==='email_provider_disabled'?'El acceso por correo está desactivado en Supabase. Avisa al administrador.':r.error.code==='invalid_credentials'?'No se pudo entrar. Revisa el correo y la contraseña.':'No se pudo entrar: '+r.error.message);if(!r.error)$('pass').value=''};
 $('salir').onclick=async()=>{msg();await db.auth.signOut()};
@@ -98,11 +137,16 @@ const c=await db.rpc('radar_confirmar_cambio');$('cambiar').disabled=false;
 if(c.error||c.data!==true)return msg('Usa una contraseña distinta a la temporal e inténtalo de nuevo.');
 $('cambio').reset();await mostrar((await db.auth.getSession()).data.session);msg('Contraseña actualizada.')};
 $('cancelar').onclick=limpiar;
+$('nueva').onclick=()=>{limpiar();abrir()};
+$('fop').onsubmit=async e=>{e.preventDefault();const b=e.submitter;try{const cuerpo={accion:'oportunidades'};const fs=[...$('csv').files];let csv='',cortado=false;for(const f of fs){const t=await leerTexto(f);const max=Math.floor(390000/fs.length);if(t.length>max)cortado=true;csv+='\n=== '+f.name+(t.length>max?' (RECORTADO: solo la primera parte)':'')+' ===\n'+t.slice(0,max)}cuerpo.csv=csv;const r=$('radar').files[0];if(r){if(r.name.toLowerCase().endsWith('.pdf'))cuerpo.adjuntos=[await adjunto(r)];else cuerpo.radar=await leerTexto(r)}$('ops').replaceChildren();const res=await ia(cuerpo,b);if(res){oportunidades(res);if(cortado)msg('Aviso: tus CSV son muy grandes y solo se analizó la primera parte. Exporta un período más corto para analizarlo completo.')}}catch(x){msg('No se pudo leer el archivo: '+x.message)}};
+$('tema').oninput=()=>delete $('fpr').dataset.origen;
+$('fpr').onsubmit=async e=>{e.preventDefault();$('pieza').replaceChildren();const res=await ia({accion:'producir',tema:$('tema').value,angulo:$('angulo').value,notas:$('notas').value,origen:$('fpr').dataset.origen},e.submitter);if(res){$('pieza').replaceChildren(...bloques(res));$('pieza').scrollIntoView();historial()}};
+$('fco').onsubmit=async e=>{e.preventDefault();const b=e.submitter;try{const f=$('cfile').files[0],adj=f?[await adjunto(f)]:[];textoConsulta=$('ctexto').value;$('sug').replaceChildren();$('sol').replaceChildren();const res=await ia({accion:'consultor',texto:textoConsulta,adjuntos:adj},b);if(!res)return;const l=[];if(res.valoracion)l.push(bloque('Valoración',res.valoracion));const marcas=(res.sugerencias||[]).map(s=>{const c=el('div',null,'card'),lab=el('label',null,'op'),i=el('input');i.type='checkbox';const d=el('div');d.append(el('strong',s.titulo),el('pre',plano({problema:s.problema,propuesta:s.propuesta}),'todo'));lab.append(i,d);c.append(lab);l.push(c);return [i,s]});if(res.limitaciones?.length)l.push(bloque('Limitaciones',res.limitaciones));if(marcas.length){const a=boton('Aceptar las marcadas y generar',async()=>{const sel=marcas.filter(m=>m[0].checked).map(m=>m[1]);if(!sel.length)return msg('Marca al menos una sugerencia.');const out=await ia({accion:'aplicar',texto:textoConsulta,sugerencias:sel,adjuntos:adj},a);if(out){$('sol').replaceChildren(...bloques(out));$('sol').scrollIntoView()}});a.className='';l.push(a)}$('sug').replaceChildren(...l)}catch(x){msg('No se pudo leer el archivo: '+x.message)}};
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>vista(b.dataset.v));
+$('archivo').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const t=await leerTexto(f);if(t.length>60000)return msg('El archivo es demasiado largo (máximo 60.000 caracteres). Divídelo en partes.');$('contenido').value=t;if(!$('titulo').value)$('titulo').value=f.name.replace(/\.[^.]+$/,'').slice(0,150);msg('Archivo leído. Revísalo y pulsa Guardar.')}catch{msg('No se pudo leer el archivo.')}};
+$('form').onsubmit=async e=>{e.preventDefault();$('guardar').disabled=true;const d={titulo:$('titulo').value.trim(),contenido:$('contenido').value.trim(),actualizado_en:new Date().toISOString()};if(!editando)d.tipo='manual';const r=editando?await db.from('radar_instrucciones').update(d).eq('id',editando):await db.from('radar_instrucciones').insert(d);$('guardar').disabled=false;if(r.error)return msg('No se guardó: '+r.error.message);limpiar();msg('Guardado.');cargar()};
 for(const i of document.querySelectorAll('input[type=password]')){const w=el('div',null,'pw'),b=el('button','👁');b.type='button';i.before(w);w.append(i,b);
 const ver=v=>{i.type=v?'text':'password';b.setAttribute('aria-pressed',v);b.setAttribute('aria-label',v?'Ocultar contraseña':'Mostrar contraseña')};ver(false);b.onclick=()=>ver(i.type==='password');i.form.addEventListener('reset',()=>ver(false));i.form.addEventListener('submit',()=>ver(false))}
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>vista(b.dataset.v));
-$('archivo').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const t=f.name.toLowerCase().endsWith('.docx')?(await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()})).value:await f.text();if(t.length>60000)return msg('El archivo es demasiado largo (máximo 60.000 caracteres). Divídelo en partes.');$('contenido').value=t;if(!$('titulo').value)$('titulo').value=f.name.replace(/\.[^.]+$/,'').slice(0,150);$('tipo').value='manual';msg('Archivo leído. Revísalo y pulsa Guardar.')}catch{msg('No se pudo leer el archivo.')}};
-$('form').onsubmit=async e=>{e.preventDefault();$('guardar').disabled=true;const d={tipo:$('tipo').value,titulo:$('titulo').value.trim(),contenido:$('contenido').value.trim(),activa:$('activa').checked,actualizado_en:new Date().toISOString()};const r=editando?await db.from('radar_instrucciones').update(d).eq('id',editando):await db.from('radar_instrucciones').insert(d);$('guardar').disabled=false;if(r.error)return msg('No se guardó: '+r.error.message);limpiar();msg('Guardado.');cargar()};
 db.auth.onAuthStateChange((_e,s)=>setTimeout(()=>mostrar(s),0));
 </script>
 </body>
