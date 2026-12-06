@@ -30,13 +30,15 @@ const FORMAS: Record<string, string> = {
   producir: `{"angulo":"el ángulo usado, en una frase","formato":"","prompts_imagenes":[{"escena":"","prompt":"prompt completo y autosuficiente para ChatGPT o Gemini, con proporción y texto exacto"}],"guion":"por escenas con tiempos","voz_en_off":"","capcut":["pautas de montaje paso a paso"],"descripcion":"","primer_comentario":"si falta el enlace, escribe [PEGA AQUÍ TU ENLACE]","horario":"sugerencia y su motivo","verificar":[""],"revision":["comprobación de reglas y de repetición"]}`,
   consultor: `{"valoracion":"","sugerencias":[{"titulo":"","problema":"","propuesta":""}],"limitaciones":[""]}`,
   modificar: `{"valor":"la parte corregida, con EXACTAMENTE el mismo tipo y forma JSON que PARTE ACTUAL","aviso":"si por este cambio otra parte de la pieza quedó sin coincidir, dilo en una frase; si no, vacío"}`,
+  sincronizar: `{"valor":"la PARTE A MODIFICAR corregida, con el mismo tipo y forma JSON","pareja":"la PARTE PAREJA reescrita para coincidir, con el mismo tipo y forma JSON que tenía","aviso":"si alguna OTRA parte (que no sea guion ni voz en off) quedó sin coincidir, dilo en una frase; si no, vacío"}`,
   aplicar: `{"soluciones":[{"titulo":"","tipo":"prompt de imagen, guion, descripción u otro","contenido":"texto listo para copiar"}],"verificar":[""]}`,
 };
 const TAREAS: Record<string, string> = {
   oportunidades: `Propón de 4 a 6 oportunidades. Si hay INFORME DEL RADAR, parte de sus temas y crúzalos con los CSV. Si NO hay radar, propón solo temas ya trabajados que aparezcan en los CSV o en el historial, con buen rendimiento, desde un ángulo nuevo. Usa origen "radar" o "csv".`,
-  producir: `Produce la pieza completa para el TEMA y ÁNGULO pedidos.`,
+  producir: `Produce la pieza completa para el TEMA y ÁNGULO pedidos. La voz en off y las líneas habladas del guion deben decir exactamente lo mismo, repartidas por escenas.`,
   consultor: `Actúa como consultor de marketing. Evalúa por separado lo que venga: imagen o video, descripción, primer comentario y métricas. Si hay video, revisa el gancho de los primeros segundos, ritmo, voz, texto en pantalla, subtítulos y cierre. Da sugerencias concretas, indicando a qué parte corresponde cada una. Si algo no se pudo ver, dilo en limitaciones. No generes todavía las soluciones.`,
   modificar: `Rehaz ÚNICAMENTE la PARTE A MODIFICAR según el CAMBIO PEDIDO. El resto de la pieza es solo contexto. Se mantienen las reglas de veracidad y las instrucciones del usuario.`,
+  sincronizar: `Aplica el CAMBIO PEDIDO a la PARTE A MODIFICAR y reescribe la PARTE PAREJA para que cuadren: la voz en off y las líneas habladas del guion deben decir exactamente lo mismo, repartidas por escenas. Conserva el número de escenas, los tiempos, las indicaciones visuales y la duración, salvo que el cambio pida otra cosa. No cambies el tema, el lugar ni la entidad responsable salvo que se pida. Se mantienen las reglas de veracidad y las instrucciones del usuario.`,
   aplicar: `Genera las soluciones listas para usar solo para las SUGERENCIAS ACEPTADAS.`,
 };
 
@@ -123,6 +125,9 @@ async function llamarClaude(prompt: string, adj: Adjunto[]) {
 }
 
 const corto = (v: unknown, n: number) => String(v ?? '').trim().slice(0, n);
+const PAREJA: Record<string, string> = { guion: 'voz_en_off', voz_en_off: 'guion' };
+const parejaDe = (parte: string, r: any) => Object.hasOwn(PAREJA, parte) && r[PAREJA[parte]] ? PAREJA[parte] : null;
+const valido = (v: unknown, previo: unknown) => !(!v || (Array.isArray(v) && !v.length) || (typeof v === 'string' && !v.trim())) && tipo(v) === tipo(previo);
 const tipo = (v: unknown) => Array.isArray(v) ? 'lista' : v === null ? 'nulo' : typeof v;
 
 async function leerPieza(admin: any, uid: string, b: any) {
@@ -167,10 +172,17 @@ Deno.serve(async (req: Request) => {
       const valor = p.resultado._anterior[p.clave];
       p.poner(valor);
       delete p.resultado._anterior[p.clave];
+      let pareja = null;
+      const otra = parejaDe(p.parte, p.resultado);
+      if (otra && Object.hasOwn(p.resultado._anterior, otra)) {
+        p.resultado[otra] = p.resultado._anterior[otra];
+        delete p.resultado._anterior[otra];
+        pareja = { parte: otra, valor: p.resultado[otra] };
+      }
       await guardarPieza(admin, uid, p.id, p.resultado);
-      return json({ resultado: { valor }, aviso: '' });
+      return json({ resultado: { valor, pareja }, aviso: '' });
     }
-    if (!Object.hasOwn(FORMAS, accion)) return json({ error: 'Acción no válida' }, 400);
+    if (!Object.hasOwn(FORMAS, accion) || accion === 'sincronizar') return json({ error: 'Acción no válida' }, 400);
 
     const lista = Array.isArray(b.adjuntos) ? b.adjuntos : [];
     if (lista.length > 6) throw new Aviso('Máximo 6 archivos.');
@@ -188,7 +200,7 @@ Deno.serve(async (req: Request) => {
     ]);
     if (ins.error || base.error || hist.error) throw new Aviso('No se pudieron leer tus instrucciones o tu historial.', 500);
 
-    let datos = '';
+    let datos = '', modo = accion;
     if (accion === 'oportunidades') {
       const radar = corto(b.radar, 60000), csv = corto(b.csv, 400000);
       if (!csv) throw new Aviso('Carga al menos un CSV.');
@@ -208,7 +220,9 @@ Deno.serve(async (req: Request) => {
       if (cambio.length < 3) throw new Aviso('Escribe qué quieres cambiar.');
       const p = await leerPieza(admin, uid, b);
       const { _anterior, ...pieza } = p.resultado;
-      datos = `TEMA: ${p.tema}\nÁNGULO: ${p.angulo}\nPIEZA COMPLETA (solo contexto):\n${JSON.stringify(pieza).slice(0, 60000)}\n\nPARTE A MODIFICAR: ${p.clave}\nPARTE ACTUAL:\n${JSON.stringify(p.valor)}\n\nCAMBIO PEDIDO:\n${cambio}`;
+      const otra = parejaDe(p.parte, p.resultado);
+      if (otra) modo = 'sincronizar';
+      datos = `TEMA: ${p.tema}\nÁNGULO: ${p.angulo}\nPIEZA COMPLETA (solo contexto):\n${JSON.stringify(pieza).slice(0, 60000)}\n\nPARTE A MODIFICAR: ${p.clave}\nPARTE ACTUAL:\n${JSON.stringify(p.valor)}${otra ? `\n\nPARTE PAREJA: ${otra}\nCONTENIDO DE LA PAREJA:\n${JSON.stringify(p.resultado[otra])}` : ''}\n\nCAMBIO PEDIDO:\n${cambio}`;
     } else {
       const sug = corto(JSON.stringify(b.sugerencias ?? []), 20000);
       if (sug.length < 5) throw new Aviso('Marca al menos una sugerencia.');
@@ -234,7 +248,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const bloque = (l: any[]) => l.map((x) => `## ${x.titulo}\n${x.contenido}`).join('\n\n');
-    const prompt = `TAREA: ${TAREAS[accion]}\n\nFORMA DEL JSON:\n${FORMAS[accion]}\n\nREGLAS GENERALES:\n${bloque(base.data!)}\n\nINSTRUCCIONES DEL USUARIO:\n${bloque(ins.data!).slice(0, 120000)}\n\nHISTORIAL YA PRODUCIDO:\n${hist.data!.map((h) => `- ${h.creado_en.slice(0, 10)} | ${h.tema} | ${h.angulo}`).join('\n') || '(vacío)'}\n\n${datos}`;
+    const prompt = `TAREA: ${TAREAS[modo]}\n\nFORMA DEL JSON:\n${FORMAS[modo]}\n\nREGLAS GENERALES:\n${bloque(base.data!)}\n\nINSTRUCCIONES DEL USUARIO:\n${bloque(ins.data!).slice(0, 120000)}\n\nHISTORIAL YA PRODUCIDO:\n${hist.data!.map((h) => `- ${h.creado_en.slice(0, 10)} | ${h.tema} | ${h.angulo}`).join('\n') || '(vacío)'}\n\n${datos}`;
 
     const ia = Deno.env.get('IA_PROVIDER') === 'claude' ? await llamarClaude(prompt, adj) : await llamarGemini(prompt, adj);
     let resultado: any;
@@ -244,12 +258,18 @@ Deno.serve(async (req: Request) => {
     if (accion === 'modificar') {
       const p = await leerPieza(admin, uid, b); // se relee para no pisar otros cambios
       const v = resultado?.valor;
-      const vacio = !v || (Array.isArray(v) && !v.length) || (typeof v === 'string' && !v.trim());
-      if (vacio || tipo(v) !== tipo(p.valor) || (p.parte === 'prompts_imagenes' && typeof v.prompt !== 'string')) throw new Aviso('La IA devolvió el cambio en un formato no válido. Tu texto sigue igual; inténtalo de nuevo.', 502);
+      const otra = parejaDe(p.parte, p.resultado);
+      if (!valido(v, p.valor) || (otra && !valido(resultado.pareja, p.resultado[otra])) || (p.parte === 'prompts_imagenes' && typeof v.prompt !== 'string')) throw new Aviso('La IA devolvió el cambio en un formato no válido. Tu texto sigue igual; inténtalo de nuevo.', 502);
       p.resultado._anterior = { ...(p.resultado._anterior ?? {}), [p.clave]: p.valor };
       p.poner(v);
+      let pareja = null;
+      if (otra) {
+        p.resultado._anterior[otra] = p.resultado[otra];
+        p.resultado[otra] = resultado.pareja;
+        pareja = { parte: otra, valor: resultado.pareja };
+      }
       await guardarPieza(admin, uid, p.id, p.resultado);
-      return json({ resultado: { valor: v, aviso: corto(resultado.aviso, 600) }, aviso: '', modelo: ia.modelo });
+      return json({ resultado: { valor: v, pareja, aviso: corto(resultado.aviso, 600) }, aviso: '', modelo: ia.modelo });
     }
 
     let aviso = '';

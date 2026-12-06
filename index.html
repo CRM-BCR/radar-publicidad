@@ -104,14 +104,17 @@ const nombre=k=>NOMBRES[k]||k.replace(/_/g,' ');
 function plano(v){if(Array.isArray(v))return v.map(x=>typeof x==='object'&&x?plano(x):'• '+x).join('\n\n');if(v&&typeof v==='object')return Object.entries(v).map(([k,x])=>nombre(k)+': '+plano(x)).join('\n');return String(v??'')}
 function copiar(t){const b=boton('Copiar',async()=>{try{await navigator.clipboard.writeText(t);b.textContent='Copiado'}catch{b.textContent='Selecciona y copia a mano'}setTimeout(()=>b.textContent='Copiar',2000)});return b}
 function bloque(titulo,valor){const t=plano(valor),c=el('div',null,'card');c.append(el('strong',titulo),el('pre',t,'todo'),copiar(t));return c}
-function tarjeta(id,k,i,v,previas){const img=k==='prompts_imagenes',clave=i===null?k:k+'.'+i;const c=bloque(img?'Prompt de imagen '+(i+1)+(v.escena?': '+v.escena:''):nombre(k),img?v.prompt:v);if(!id||k==='angulo')return c;
+function tarjeta(id,k,i,v,previas){const img=k==='prompts_imagenes',clave=i===null?k:k+'.'+i;const c=bloque(img?'Prompt de imagen '+(i+1)+(v.escena?': '+v.escena:''):nombre(k),img?v.prompt:v);c.dataset.clave=clave;if(!id||k==='angulo')return c;
 const base={pieza_id:id,parte:k,indice:i};
-const cambiar=(valor,hay,nota)=>{const p={...previas};if(hay)p[clave]=true;else delete p[clave];const n=tarjeta(id,k,i,valor,p);if(nota)n.append(el('p','Ojo: '+nota,'mute'));c.replaceWith(n);historial()};
+const cambiar=(r,hay)=>{const poner=(vieja,pk,pi,valor)=>{const cl=pi===null?pk:pk+'.'+pi;if(hay)previas[cl]=true;else delete previas[cl];const n=tarjeta(id,pk,pi,valor,previas);vieja.replaceWith(n);return n};
+const otra=r.pareja&&$('pieza').querySelector('[data-clave="'+r.pareja.parte+'"]');const n=poner(c,k,i,r.valor);
+if(otra){poner(otra,r.pareja.parte,null,r.pareja.valor);n.append(el('p',hay?'Guion y voz en off actualizados juntos.':'Guion y voz en off restaurados juntos.','mute'))}
+if(r.aviso)n.append(el('p','Ojo: '+r.aviso,'mute'));historial()};
 const caja=el('div'),area=el('textarea',null,'bajo'),eti=el('label','¿Qué quieres cambiar de esta parte?');area.id='m-'+id+'-'+clave;area.maxLength=4000;eti.htmlFor=area.id;caja.hidden=true;
-const ok=boton('Generar de nuevo',async()=>{if(area.value.trim().length<3)return msg('Escribe qué quieres cambiar.');const r=await ia({accion:'modificar',indicacion:area.value,...base},ok);if(r)cambiar(r.valor,true,r.aviso)});ok.className='';
+const ok=boton('Generar de nuevo',async()=>{if(area.value.trim().length<3)return msg('Escribe qué quieres cambiar.');const r=await ia({accion:'modificar',indicacion:area.value,...base},ok);if(r)cambiar(r,true)});ok.className='';
 caja.append(eti,area,ok,boton('Cancelar',()=>{caja.hidden=true}));
 c.append(boton('Modificar instrucción',()=>{caja.hidden=!caja.hidden;if(!caja.hidden)area.focus()}));
-if(previas[clave]){const d=boton('Deshacer',async()=>{const r=await ia({accion:'deshacer',...base},d);if(r)cambiar(r.valor,false)});c.append(d)}
+if(previas[clave]){const d=boton('Deshacer',async()=>{const r=await ia({accion:'deshacer',...base},d);if(r)cambiar(r,false)});c.append(d)}
 c.append(caja);return c}
 function bloques(o,id){const l=[],previas={...(o?._anterior||{})};for(const [k,v] of Object.entries(o||{})){if(k.startsWith('_')||!v||(Array.isArray(v)&&!v.length))continue;if(k==='soluciones'&&Array.isArray(v))v.forEach((x,i)=>l.push(bloque(x.titulo||'Solución '+(i+1),x.contenido)));else if(k==='prompts_imagenes'&&Array.isArray(v))v.forEach((x,i)=>l.push(tarjeta(id,k,i,x,previas)));else l.push(tarjeta(id,k,null,v,previas))}return l}
 async function ia(cuerpo,boton_){boton_.disabled=true;const t=boton_.textContent;boton_.textContent='Trabajando…';msg('La IA está trabajando; puede tardar un minuto.');
