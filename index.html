@@ -10,7 +10,7 @@ main{max-width:760px;margin:0 auto;padding:20px 16px 60px}h1{font-size:1.4rem}h2
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:12px 0;overflow-wrap:anywhere}
 label{display:block;margin:10px 0 4px;color:var(--mute);font-size:.9rem}
 input,select,textarea{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
-input[type=checkbox]{width:auto}textarea{min-height:180px;resize:vertical}textarea.bajo{min-height:80px}pre.todo{max-height:none}label.op{display:flex;gap:10px;align-items:flex-start;color:var(--text)}
+input[type=checkbox]{width:auto}textarea{min-height:180px;resize:vertical}textarea.bajo{min-height:80px}.archivo{display:flex;gap:10px;align-items:center;justify-content:space-between;margin-top:6px;font-size:.9rem}.archivo span{min-width:0;overflow-wrap:anywhere}.archivo button{margin:0;padding:6px 12px;flex:none}pre.todo{max-height:none}label.op{display:flex;gap:10px;align-items:flex-start;color:var(--text)}
 button{background:var(--acc);color:#10140a;border:0;border-radius:8px;padding:10px 16px;font:600 .95rem system-ui;cursor:pointer;margin:10px 8px 0 0}
 button.sec{background:transparent;color:var(--text);border:1px solid var(--line)}button:disabled{opacity:.5}
 nav button{margin-top:0}.mute{color:var(--mute);font-size:.9rem}pre{white-space:pre-wrap;word-break:break-word;font:inherit;max-height:160px;overflow:auto;margin:8px 0}
@@ -44,8 +44,8 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px;fl
 <div id="v-crear">
 <form id="fop" class="card">
 <strong>1. Buscar oportunidades</strong>
-<label for="radar">Informe del radar (opcional: si no hay, no cargues nada)</label><input id="radar" type="file" accept=".docx,.txt,.md,.csv,.pdf">
-<label for="csv">Tus CSV (Meta Business Suite y Ad Manager)</label><input id="csv" type="file" accept=".csv,.tsv,.txt" multiple required>
+<label for="radar">Informe del radar (opcional: si no hay, no cargues nada)</label><input id="radar" type="file" accept=".docx,.txt,.md,.csv,.pdf"><div id="radar-sel"></div>
+<label for="csv">Tus CSV (Meta Business Suite y Ad Manager)</label><input id="csv" type="file" accept=".csv,.tsv,.txt" multiple required><div id="csv-sel"></div>
 <button>Analizar</button>
 </form>
 <div id="ops"></div>
@@ -151,6 +151,9 @@ $('fop').onsubmit=async e=>{e.preventDefault();const b=e.submitter;try{const cue
 $('tema').oninput=()=>delete $('fpr').dataset.origen;
 $('fpr').onsubmit=async e=>{e.preventDefault();$('pieza').replaceChildren();const res=await ia({accion:'producir',tema:$('tema').value,angulo:$('angulo').value,notas:$('notas').value,origen:$('fpr').dataset.origen},e.submitter);if(res){$('pieza').replaceChildren(...bloques(res,res._id));$('pieza').scrollIntoView();historial()}};
 $('fco').onsubmit=async e=>{e.preventDefault();const b=e.submitter;try{const f=$('cfile').files[0],adj=f?[await adjunto(f)]:[];textoConsulta=$('ctexto').value;$('sug').replaceChildren();$('sol').replaceChildren();const res=await ia({accion:'consultor',texto:textoConsulta,adjuntos:adj},b);if(!res)return;const l=[];if(res.valoracion)l.push(bloque('Valoración',res.valoracion));const marcas=(res.sugerencias||[]).map(s=>{const c=el('div',null,'card'),lab=el('label',null,'op'),i=el('input');i.type='checkbox';const d=el('div');d.append(el('strong',s.titulo),el('pre',plano({problema:s.problema,propuesta:s.propuesta}),'todo'));lab.append(i,d);c.append(lab);l.push(c);return [i,s]});if(res.limitaciones?.length)l.push(bloque('Limitaciones',res.limitaciones));if(marcas.length){const a=boton('Aceptar las marcadas y generar',async()=>{const sel=marcas.filter(m=>m[0].checked).map(m=>m[1]);if(!sel.length)return msg('Marca al menos una sugerencia.');const out=await ia({accion:'aplicar',texto:textoConsulta,sugerencias:sel,adjuntos:adj},a);if(out){$('sol').replaceChildren(...bloques(out));$('sol').scrollIntoView()}});a.className='';l.push(a)}$('sug').replaceChildren(...l)}catch(x){msg('No se pudo leer el archivo: '+x.message)}};
+function seleccion(id){const i=$(id);$(id+'-sel').replaceChildren(...[...i.files].map((f,n)=>{const d=el('div',null,'archivo'),b=boton('Quitar',()=>{const t=new DataTransfer();[...i.files].forEach((x,m)=>{if(m!==n)t.items.add(x)});i.files=t.files;seleccion(id)});b.setAttribute('aria-label','Quitar '+f.name);d.append(el('span',f.name),b);return d}))}
+for(const id of ['radar','csv'])$(id).onchange=()=>seleccion(id);
+$('fop').addEventListener('reset',()=>setTimeout(()=>{seleccion('radar');seleccion('csv')}));
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>vista(b.dataset.v));
 $('archivo').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const t=await leerTexto(f);if(t.length>60000)return msg('El archivo es demasiado largo (máximo 60.000 caracteres). Divídelo en partes.');$('contenido').value=t;if(!$('titulo').value)$('titulo').value=f.name.replace(/\.[^.]+$/,'').slice(0,150);msg('Archivo leído. Revísalo y pulsa Guardar.')}catch{msg('No se pudo leer el archivo.')}};
 $('form').onsubmit=async e=>{e.preventDefault();$('guardar').disabled=true;const d={titulo:$('titulo').value.trim(),contenido:$('contenido').value.trim(),actualizado_en:new Date().toISOString()};if(!editando)d.tipo='manual';const r=editando?await db.from('radar_instrucciones').update(d).eq('id',editando):await db.from('radar_instrucciones').insert(d);$('guardar').disabled=false;if(r.error)return msg('No se guardó: '+r.error.message);limpiar();msg('Guardado.');cargar()};
