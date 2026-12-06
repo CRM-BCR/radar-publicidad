@@ -24,12 +24,14 @@ const FORMAS: Record<string, string> = {
   oportunidades: `{"resumen":"qué muestran los datos","oportunidades":[{"tema":"","angulo":"","origen":"radar o csv","motivo":"citando datos concretos de los archivos","diferencia":"en qué se distingue de lo ya publicado","prioridad":"alta, media o baja","verificar":[""]}],"mejoras":["puntos de mejora detectados en los CSV"],"limitaciones":["datos que faltan o que no se pudieron leer"]}`,
   producir: `{"angulo":"el ángulo usado, en una frase","formato":"","prompts_imagenes":[{"escena":"","prompt":"prompt completo y autosuficiente para ChatGPT o Gemini, con proporción y texto exacto"}],"guion":"por escenas con tiempos","voz_en_off":"","capcut":["pautas de montaje paso a paso"],"descripcion":"","primer_comentario":"si falta el enlace, escribe [PEGA AQUÍ TU ENLACE]","horario":"sugerencia y su motivo","verificar":[""],"revision":["comprobación de reglas y de repetición"]}`,
   consultor: `{"valoracion":"","sugerencias":[{"titulo":"","problema":"","propuesta":""}],"limitaciones":[""]}`,
+  modificar: `{"valor":"la parte corregida, con EXACTAMENTE el mismo tipo y forma JSON que PARTE ACTUAL","aviso":"si por este cambio otra parte de la pieza quedó sin coincidir, dilo en una frase; si no, vacío"}`,
   aplicar: `{"soluciones":[{"titulo":"","tipo":"prompt de imagen, guion, descripción u otro","contenido":"texto listo para copiar"}],"verificar":[""]}`,
 };
 const TAREAS: Record<string, string> = {
   oportunidades: `Propón de 4 a 6 oportunidades. Si hay INFORME DEL RADAR, parte de sus temas y crúzalos con los CSV. Si NO hay radar, propón solo temas ya trabajados que aparezcan en los CSV o en el historial, con buen rendimiento, desde un ángulo nuevo. Usa origen "radar" o "csv".`,
   producir: `Produce la pieza completa para el TEMA y ÁNGULO pedidos.`,
   consultor: `Actúa como consultor de marketing. Evalúa el resultado entregado (texto, imagen y métricas) y da sugerencias concretas. No generes todavía las soluciones.`,
+  modificar: `Rehaz ÚNICAMENTE la PARTE A MODIFICAR según el CAMBIO PEDIDO. El resto de la pieza es solo contexto. Se mantienen las reglas de veracidad y las instrucciones del usuario.`,
   aplicar: `Genera las soluciones listas para usar solo para las SUGERENCIAS ACEPTADAS.`,
 };
 
@@ -81,6 +83,28 @@ async function llamarClaude(prompt: string, adj: Adjunto[]) {
 }
 
 const corto = (v: unknown, n: number) => String(v ?? '').trim().slice(0, n);
+const tipo = (v: unknown) => Array.isArray(v) ? 'lista' : v === null ? 'nulo' : typeof v;
+
+async function leerPieza(admin: any, uid: string, b: any) {
+  const { data, error } = await admin.from('radar_piezas').select('id,tema,angulo,resultado').eq('id', String(b.pieza_id ?? '')).eq('user_id', uid).maybeSingle();
+  if (error || !data) throw new Aviso('No se encontró esa pieza en tu historial.', 404);
+  const r = data.resultado, parte = String(b.parte ?? '');
+  if (!Object.hasOwn(r, parte) || parte.startsWith('_') || parte === 'angulo') throw new Aviso('Esa parte no se puede modificar.');
+  let i: number | null = null;
+  if (parte === 'prompts_imagenes') {
+    i = Number(b.indice);
+    if (!Array.isArray(r[parte]) || !Number.isInteger(i) || i < 0 || i >= r[parte].length) throw new Aviso('Ese prompt ya no existe.');
+  }
+  const clave = i === null ? parte : `${parte}.${i}`;
+  const valor = i === null ? r[parte] : r[parte][i];
+  const poner = (v: unknown) => { if (i === null) r[parte] = v; else r[parte][i] = v; };
+  return { ...data, parte, clave, valor, poner };
+}
+
+async function guardarPieza(admin: any, uid: string, id: string, resultado: unknown) {
+  const { error } = await admin.from('radar_piezas').update({ resultado }).eq('id', id).eq('user_id', uid);
+  if (error) throw new Aviso('No se pudo guardar el cambio. Inténtalo de nuevo.', 500);
+}
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
@@ -97,6 +121,15 @@ Deno.serve(async (req: Request) => {
 
     const b = await req.json().catch(() => ({}));
     const accion = String(b.accion ?? '');
+    if (accion === 'deshacer') {
+      const p = await leerPieza(admin, uid, b);
+      if (!Object.hasOwn(p.resultado._anterior ?? {}, p.clave)) throw new Aviso('No hay una versión anterior de esa parte.');
+      const valor = p.resultado._anterior[p.clave];
+      p.poner(valor);
+      delete p.resultado._anterior[p.clave];
+      await guardarPieza(admin, uid, p.id, p.resultado);
+      return json({ resultado: { valor }, aviso: '' });
+    }
     if (!Object.hasOwn(FORMAS, accion)) return json({ error: 'Acción no válida' }, 400);
 
     const adj: Adjunto[] = (Array.isArray(b.adjuntos) ? b.adjuntos : []).slice(0, 3)
@@ -125,6 +158,12 @@ Deno.serve(async (req: Request) => {
       const texto = corto(b.texto, 40000);
       if (!texto && !adj.length) throw new Aviso('Pega el resultado o adjunta una imagen.');
       datos = `RESULTADO DEL TRABAJO Y MÉTRICAS:\n${texto || '(ver adjunto)'}`;
+    } else if (accion === 'modificar') {
+      const cambio = corto(b.indicacion, 4000);
+      if (cambio.length < 3) throw new Aviso('Escribe qué quieres cambiar.');
+      const p = await leerPieza(admin, uid, b);
+      const { _anterior, ...pieza } = p.resultado;
+      datos = `TEMA: ${p.tema}\nÁNGULO: ${p.angulo}\nPIEZA COMPLETA (solo contexto):\n${JSON.stringify(pieza).slice(0, 60000)}\n\nPARTE A MODIFICAR: ${p.clave}\nPARTE ACTUAL:\n${JSON.stringify(p.valor)}\n\nCAMBIO PEDIDO:\n${cambio}`;
     } else {
       const sug = corto(JSON.stringify(b.sugerencias ?? []), 20000);
       if (sug.length < 5) throw new Aviso('Marca al menos una sugerencia.');
@@ -143,11 +182,23 @@ Deno.serve(async (req: Request) => {
     try { resultado = JSON.parse(ia.texto.replace(/^\s*```(?:json)?|```\s*$/g, '').trim()); }
     catch { throw new Aviso('La respuesta de la IA llegó incompleta. Inténtalo de nuevo.', 502); }
 
+    if (accion === 'modificar') {
+      const p = await leerPieza(admin, uid, b); // se relee para no pisar otros cambios
+      const v = resultado?.valor;
+      const vacio = !v || (Array.isArray(v) && !v.length) || (typeof v === 'string' && !v.trim());
+      if (vacio || tipo(v) !== tipo(p.valor) || (p.parte === 'prompts_imagenes' && typeof v.prompt !== 'string')) throw new Aviso('La IA devolvió el cambio en un formato no válido. Tu texto sigue igual; inténtalo de nuevo.', 502);
+      p.resultado._anterior = { ...(p.resultado._anterior ?? {}), [p.clave]: p.valor };
+      p.poner(v);
+      await guardarPieza(admin, uid, p.id, p.resultado);
+      return json({ resultado: { valor: v, aviso: corto(resultado.aviso, 600) }, aviso: '', modelo: ia.modelo });
+    }
+
     let aviso = '';
     if (accion === 'producir') {
       const tema = corto(b.tema, 300);
       const angulo = corto(b.angulo || resultado.angulo || `Ángulo propuesto ${new Date().toISOString()}`, 600);
-      const { error } = await admin.from('radar_piezas').insert({ user_id: uid, tema, angulo, origen: corto(b.origen, 20) || 'manual', resultado });
+      const { data: nueva, error } = await admin.from('radar_piezas').insert({ user_id: uid, tema, angulo, origen: corto(b.origen, 20) || 'manual', resultado }).select('id').single();
+      if (nueva) resultado._id = nueva.id;
       if (error) aviso = error.code === '23505' ? 'Ese tema con ese mismo ángulo ya estaba en tu historial.' : 'La pieza no se pudo guardar en el historial: cópiala ahora.';
     }
     return json({ resultado, aviso, modelo: ia.modelo });
