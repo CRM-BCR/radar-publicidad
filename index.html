@@ -63,8 +63,10 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px;fl
 <div id="v-consultor" hidden>
 <form id="fco" class="card">
 <strong>Consultor de marketing</strong>
-<label for="ctexto">Pega tu resultado: texto publicado, métricas, comentarios</label><textarea id="ctexto" maxlength="40000"></textarea>
-<label for="cfile">Imagen o PDF (opcional, máximo 4 MB)</label><input id="cfile" type="file" accept="image/png,image/jpeg,image/webp,application/pdf">
+<label for="cfile">Imágenes de la publicación, video del reel o PDF (máximo 50 MB en total)</label><input id="cfile" type="file" multiple accept="image/png,image/jpeg,image/webp,application/pdf,video/mp4,video/quicktime,video/webm"><div id="cfile-sel"></div>
+<label for="cdesc">Descripción de la publicación</label><textarea id="cdesc" class="bajo" maxlength="15000"></textarea>
+<label for="cprimer">Primer comentario</label><textarea id="cprimer" class="bajo" maxlength="5000"></textarea>
+<label for="ctexto">Métricas, comentarios de la gente u otra nota (opcional)</label><textarea id="ctexto" class="bajo" maxlength="18000"></textarea>
 <button>Revisar</button>
 </form>
 <div id="sug"></div><div id="sol"></div>
@@ -89,7 +91,7 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px;fl
 // Clave publicable: puede estar en el navegador. El acceso lo limitan las reglas RLS.
 const db = supabase.createClient('https://bjfwastcdortcqoisjpv.supabase.co','sb_publishable_qMGj6y1WePCDGg3SCU9ZZg_Dg7hfRop');
 const $ = id => document.getElementById(id);
-let editando = null, usuario = null, textoConsulta = '';
+let editando = null, usuario = null, textoConsulta = '', subidos = [];
 const msg = t => $('msg').textContent = t || '';
 function el(tag, text, cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
 function boton(t, fn){const b=el('button',t,'sec');b.type='button';b.onclick=fn;return b}
@@ -126,7 +128,7 @@ async function cargar(){
   if(m.error)return msg('No se pudieron cargar las instrucciones: '+m.error.message);
   $('lista').replaceChildren(...(m.data.length?m.data.map(x=>{const c=el('div',null,'card');c.append(el('strong',x.titulo),el('pre',x.contenido),boton('Editar',()=>llenar(x)),boton('Borrar',async()=>{if(!confirm('¿Borrar "'+x.titulo+'"?'))return;const r=await db.from('radar_instrucciones').delete().eq('id',x.id);if(r.error)return msg(r.error.message);if(editando===x.id)limpiar();cargar()}));return c}):[el('p','Aún no tienes instrucciones. Carga tu manual.','mute')]));
 }
-function salirLimpio(){for(const f of ['fop','fpr','fco'])$(f).reset();for(const d of ['ops','pieza','sug','sol','hist','lista'])$(d).replaceChildren();textoConsulta=''}
+function salirLimpio(){for(const f of ['fop','fpr','fco'])$(f).reset();for(const d of ['ops','pieza','sug','sol','hist','lista'])$(d).replaceChildren();textoConsulta='';subidos=[]}
 async function mostrar(session){
   const id=session?.user?.id||null;
   $('login').hidden=!!id;$('salir').hidden=!id;
@@ -138,7 +140,12 @@ async function mostrar(session){
   $('cambio').hidden=true;usuario=id;msg();$('hola').textContent='Hola, '+r.data.nombre;$('app').hidden=false;vista('crear');cargar();
 }
 $('login').onsubmit=async e=>{e.preventDefault();msg('Entrando…');const r=await db.auth.signInWithPassword({email:$('email').value,password:$('pass').value});msg(!r.error?'':r.error.code==='email_provider_disabled'?'El acceso por correo está desactivado en Supabase. Avisa al administrador.':r.error.code==='invalid_credentials'?'No se pudo entrar. Revisa el correo y la contraseña.':'No se pudo entrar: '+r.error.message);if(!r.error)$('pass').value=''};
-$('salir').onclick=async()=>{msg();await db.auth.signOut()};
+$('salir').onclick=async()=>{msg();await borrarSubidos();await db.auth.signOut()};
+const TIPOS_ARCHIVO={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',pdf:'application/pdf',mp4:'video/mp4',mov:'video/quicktime',webm:'video/webm'};
+async function borrarSubidos(){if(!subidos.length)return;const r=subidos;subidos=[];try{await db.storage.from('radar-adjuntos').remove(r)}catch{}}
+async function subir(fs){if(!fs.length)return [];if(fs.length>6)throw new Error('Máximo 6 archivos.');if(fs.reduce((t,f)=>t+f.size,0)>50*1024*1024)throw new Error('Los archivos superan 50 MB en total. Comprime el video o quita alguno.');
+const datos=fs.map(f=>{const ext=f.name.split('.').pop().toLowerCase(),mime=TIPOS_ARCHIVO[ext];if(!mime)throw new Error('Formato no admitido: '+f.name);return {f,mime,ruta:usuario+'/'+crypto.randomUUID()+'.'+ext}});
+const out=[];for(const [n,d] of datos.entries()){msg('Subiendo archivo '+(n+1)+' de '+datos.length+'…');const r=await db.storage.from('radar-adjuntos').upload(d.ruta,d.f,{contentType:d.mime});if(r.error)throw new Error('No se pudo subir '+d.f.name+': '+r.error.message);subidos.push(d.ruta);out.push({ruta:d.ruta,mime:d.mime})}return out}
 $('cambio').onsubmit=async e=>{e.preventDefault();const p=$('n1').value;if(p!==$('n2').value)return msg('Las contraseñas no coinciden.');$('cambiar').disabled=true;msg('Guardando…');
 const u=await db.auth.updateUser({password:p});
 if(u.error&&u.error.code!=='same_password'){$('cambiar').disabled=false;return msg('No se pudo cambiar: '+u.error.message)}
@@ -150,9 +157,10 @@ $('nueva').onclick=()=>{limpiar();abrir()};
 $('fop').onsubmit=async e=>{e.preventDefault();const b=e.submitter;try{const cuerpo={accion:'oportunidades'};const fs=[...$('csv').files];let csv='',cortado=false;for(const f of fs){const t=await leerTexto(f);const max=Math.floor(390000/fs.length);if(t.length>max)cortado=true;csv+='\n=== '+f.name+(t.length>max?' (RECORTADO: solo la primera parte)':'')+' ===\n'+t.slice(0,max)}cuerpo.csv=csv;const r=$('radar').files[0];if(r){if(r.name.toLowerCase().endsWith('.pdf'))cuerpo.adjuntos=[await adjunto(r)];else cuerpo.radar=await leerTexto(r)}$('ops').replaceChildren();const res=await ia(cuerpo,b);if(res){oportunidades(res);if(cortado)msg('Aviso: tus CSV son muy grandes y solo se analizó la primera parte. Exporta un período más corto para analizarlo completo.')}}catch(x){msg('No se pudo leer el archivo: '+x.message)}};
 $('tema').oninput=()=>delete $('fpr').dataset.origen;
 $('fpr').onsubmit=async e=>{e.preventDefault();$('pieza').replaceChildren();const res=await ia({accion:'producir',tema:$('tema').value,angulo:$('angulo').value,notas:$('notas').value,origen:$('fpr').dataset.origen},e.submitter);if(res){$('pieza').replaceChildren(...bloques(res,res._id));$('pieza').scrollIntoView();historial()}};
-$('fco').onsubmit=async e=>{e.preventDefault();const b=e.submitter;try{const f=$('cfile').files[0],adj=f?[await adjunto(f)]:[];textoConsulta=$('ctexto').value;$('sug').replaceChildren();$('sol').replaceChildren();const res=await ia({accion:'consultor',texto:textoConsulta,adjuntos:adj},b);if(!res)return;const l=[];if(res.valoracion)l.push(bloque('Valoración',res.valoracion));const marcas=(res.sugerencias||[]).map(s=>{const c=el('div',null,'card'),lab=el('label',null,'op'),i=el('input');i.type='checkbox';const d=el('div');d.append(el('strong',s.titulo),el('pre',plano({problema:s.problema,propuesta:s.propuesta}),'todo'));lab.append(i,d);c.append(lab);l.push(c);return [i,s]});if(res.limitaciones?.length)l.push(bloque('Limitaciones',res.limitaciones));if(marcas.length){const a=boton('Aceptar las marcadas y generar',async()=>{const sel=marcas.filter(m=>m[0].checked).map(m=>m[1]);if(!sel.length)return msg('Marca al menos una sugerencia.');const out=await ia({accion:'aplicar',texto:textoConsulta,sugerencias:sel,adjuntos:adj},a);if(out){$('sol').replaceChildren(...bloques(out));$('sol').scrollIntoView()}});a.className='';l.push(a)}$('sug').replaceChildren(...l)}catch(x){msg('No se pudo leer el archivo: '+x.message)}};
+$('fco').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{textoConsulta=[['DESCRIPCIÓN DE LA PUBLICACIÓN','cdesc'],['PRIMER COMENTARIO','cprimer'],['MÉTRICAS Y NOTAS','ctexto']].filter(x=>$(x[1]).value.trim()).map(x=>x[0]+':\n'+$(x[1]).value.trim()).join('\n\n');const fs=[...$('cfile').files];if(!fs.length&&!textoConsulta)return msg('Adjunta un archivo o escribe algo para revisar.');$('sug').replaceChildren();$('sol').replaceChildren();await borrarSubidos();const adj=await subir(fs);const res=await ia({accion:'consultor',texto:textoConsulta,adjuntos:adj},b);if(!res)return;const l=[];if(res.valoracion)l.push(bloque('Valoración',res.valoracion));const marcas=(res.sugerencias||[]).map(s=>{const c=el('div',null,'card'),lab=el('label',null,'op'),i=el('input');i.type='checkbox';const d=el('div');d.append(el('strong',s.titulo),el('pre',plano({problema:s.problema,propuesta:s.propuesta}),'todo'));lab.append(i,d);c.append(lab);l.push(c);return [i,s]});if(res.limitaciones?.length)l.push(bloque('Limitaciones',res.limitaciones));if(marcas.length){const a=boton('Aceptar las marcadas y generar',async()=>{const sel=marcas.filter(m=>m[0].checked).map(m=>m[1]);if(!sel.length)return msg('Marca al menos una sugerencia.');const out=await ia({accion:'aplicar',texto:textoConsulta,sugerencias:sel,adjuntos:adj},a);if(out){$('sol').replaceChildren(...bloques(out));$('sol').scrollIntoView()}});a.className='';l.push(a)}$('sug').replaceChildren(...l)}catch(x){msg(x.message)}finally{b.disabled=false}};
 function seleccion(id){const i=$(id);$(id+'-sel').replaceChildren(...[...i.files].map((f,n)=>{const d=el('div',null,'archivo'),b=boton('Quitar',()=>{const t=new DataTransfer();[...i.files].forEach((x,m)=>{if(m!==n)t.items.add(x)});i.files=t.files;seleccion(id)});b.setAttribute('aria-label','Quitar '+f.name);d.append(el('span',f.name),b);return d}))}
-for(const id of ['radar','csv'])$(id).onchange=()=>seleccion(id);
+for(const id of ['radar','csv','cfile'])$(id).onchange=()=>seleccion(id);
+$('fco').addEventListener('reset',()=>setTimeout(()=>seleccion('cfile')));
 $('fop').addEventListener('reset',()=>setTimeout(()=>{seleccion('radar');seleccion('csv')}));
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>vista(b.dataset.v));
 $('archivo').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const t=await leerTexto(f);if(t.length>60000)return msg('El archivo es demasiado largo (máximo 60.000 caracteres). Divídelo en partes.');$('contenido').value=t;if(!$('titulo').value)$('titulo').value=f.name.replace(/\.[^.]+$/,'').slice(0,150);msg('Archivo leído. Revísalo y pulsa Guardar.')}catch{msg('No se pudo leer el archivo.')}};

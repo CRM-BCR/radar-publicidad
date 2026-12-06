@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { encodeBase64 } from 'jsr:@std/encoding@1/base64';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -8,6 +9,10 @@ const CORS = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 const LIMITE_DIARIO = 40;
+const BUCKET = 'radar-adjuntos';
+const MAX_BYTES = 52_428_800;
+const MIMES = /^(image\/(png|jpeg|webp)|application\/pdf|video\/(mp4|quicktime|webm))$/;
+const GOOGLE = 'https://generativelanguage.googleapis.com';
 
 class Aviso extends Error { constructor(m: string, public status = 400) { super(m); } }
 
@@ -30,16 +35,49 @@ const FORMAS: Record<string, string> = {
 const TAREAS: Record<string, string> = {
   oportunidades: `Propón de 4 a 6 oportunidades. Si hay INFORME DEL RADAR, parte de sus temas y crúzalos con los CSV. Si NO hay radar, propón solo temas ya trabajados que aparezcan en los CSV o en el historial, con buen rendimiento, desde un ángulo nuevo. Usa origen "radar" o "csv".`,
   producir: `Produce la pieza completa para el TEMA y ÁNGULO pedidos.`,
-  consultor: `Actúa como consultor de marketing. Evalúa el resultado entregado (texto, imagen y métricas) y da sugerencias concretas. No generes todavía las soluciones.`,
+  consultor: `Actúa como consultor de marketing. Evalúa por separado lo que venga: imagen o video, descripción, primer comentario y métricas. Si hay video, revisa el gancho de los primeros segundos, ritmo, voz, texto en pantalla, subtítulos y cierre. Da sugerencias concretas, indicando a qué parte corresponde cada una. Si algo no se pudo ver, dilo en limitaciones. No generes todavía las soluciones.`,
   modificar: `Rehaz ÚNICAMENTE la PARTE A MODIFICAR según el CAMBIO PEDIDO. El resto de la pieza es solo contexto. Se mantienen las reglas de veracidad y las instrucciones del usuario.`,
   aplicar: `Genera las soluciones listas para usar solo para las SUGERENCIAS ACEPTADAS.`,
 };
 
-type Adjunto = { mime: string; data: string };
+type Adjunto = { mime: string; data?: string; blob?: Blob };
+
+// Sube un archivo grande a Gemini y espera a que esté listo (los videos se procesan primero).
+async function subirAGemini(key: string, blob: Blob, mime: string, nombres: string[]) {
+  const ini = await fetch(`${GOOGLE}/upload/v1beta/files`, {
+    method: 'POST',
+    headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json', 'X-Goog-Upload-Protocol': 'resumable', 'X-Goog-Upload-Command': 'start', 'X-Goog-Upload-Header-Content-Length': String(blob.size), 'X-Goog-Upload-Header-Content-Type': mime },
+    body: JSON.stringify({ file: { display_name: 'adjunto' } }),
+  });
+  const destino = ini.headers.get('x-goog-upload-url');
+  if (!ini.ok || !destino) { console.error('inicio subida', ini.status, (await ini.text()).slice(0, 300)); throw new Aviso('No se pudo enviar el archivo a Gemini. Inténtalo de nuevo.', 502); }
+  const fin = await fetch(destino, { method: 'POST', headers: { 'X-Goog-Upload-Offset': '0', 'X-Goog-Upload-Command': 'upload, finalize' }, body: blob });
+  if (!fin.ok) { console.error('subida', fin.status, (await fin.text()).slice(0, 300)); throw new Aviso('No se pudo enviar el archivo a Gemini. Inténtalo de nuevo.', 502); }
+  let file = (await fin.json()).file;
+  nombres.push(file.name);
+  for (let n = 0; file.state === 'PROCESSING' && n < 25; n++) {
+    await new Promise((ok) => setTimeout(ok, 3000));
+    const r = await fetch(`${GOOGLE}/v1beta/${file.name}`, { headers: { 'x-goog-api-key': key } });
+    if (r.ok) file = await r.json();
+  }
+  if (file.state !== 'ACTIVE') throw new Aviso('Gemini no terminó de procesar el video. Prueba con uno más corto o inténtalo de nuevo.', 502);
+  return { fileData: { mimeType: mime, fileUri: file.uri } };
+}
 
 async function llamarGemini(prompt: string, adj: Adjunto[]) {
   const key = Deno.env.get('GEMINI_API_KEY');
   if (!key) throw new Aviso('Falta guardar GEMINI_API_KEY en los secretos de Supabase.', 500);
+  const nombres: string[] = [];
+  try {
+    const partes: unknown[] = [{ text: prompt }];
+    for (const a of adj) partes.push(a.blob ? await subirAGemini(key, a.blob, a.mime, nombres) : { inlineData: { mimeType: a.mime, data: a.data } });
+    return await generar(key, partes);
+  } finally {
+    await Promise.allSettled(nombres.map((n) => fetch(`${GOOGLE}/v1beta/${n}`, { method: 'DELETE', headers: { 'x-goog-api-key': key } })));
+  }
+}
+
+async function generar(key: string, partes: unknown[]) {
   const modelos = [Deno.env.get('GEMINI_MODEL'), 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'].filter(Boolean) as string[];
   let ultimo = 0, detalle = '';
   for (const m of modelos) {
@@ -48,7 +86,7 @@ async function llamarGemini(prompt: string, adj: Adjunto[]) {
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: SISTEMA }] },
-        contents: [{ role: 'user', parts: [{ text: prompt }, ...adj.map((a) => ({ inlineData: { mimeType: a.mime, data: a.data } }))] }],
+        contents: [{ role: 'user', parts: partes }],
         generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 32768 },
       }),
     });
@@ -69,6 +107,8 @@ async function llamarClaude(prompt: string, adj: Adjunto[]) {
   const key = Deno.env.get('ANTHROPIC_API_KEY');
   if (!key) throw new Aviso('Falta guardar ANTHROPIC_API_KEY en los secretos de Supabase.', 500);
   const modelo = Deno.env.get('CLAUDE_MODEL') || 'claude-sonnet-5-5';
+  if (adj.some((a) => a.mime.startsWith('video/'))) throw new Aviso('Con Claude no se puede analizar video. Sube capturas del reel.');
+  for (const a of adj) if (a.blob) a.data = encodeBase64(new Uint8Array(await a.blob.arrayBuffer()));
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
@@ -132,9 +172,14 @@ Deno.serve(async (req: Request) => {
     }
     if (!Object.hasOwn(FORMAS, accion)) return json({ error: 'Acción no válida' }, 400);
 
-    const adj: Adjunto[] = (Array.isArray(b.adjuntos) ? b.adjuntos : []).slice(0, 3)
+    const lista = Array.isArray(b.adjuntos) ? b.adjuntos : [];
+    if (lista.length > 6) throw new Aviso('Máximo 6 archivos.');
+    const propia = new RegExp(`^${uid}/[A-Za-z0-9-]+\\.[a-z0-9]{2,4}$`);
+    const rutas: string[] = lista.filter((a: any) => typeof a?.ruta === 'string' && propia.test(a.ruta)).map((a: any) => a.ruta);
+    const adj: Adjunto[] = lista
       .filter((a: any) => /^(image\/(png|jpeg|webp)|application\/pdf)$/.test(a?.mime) && typeof a.data === 'string' && a.data.length < 6_000_000)
       .map((a: any) => ({ mime: a.mime, data: a.data }));
+    if (adj.length + rutas.length !== lista.length) throw new Aviso('Hay un archivo no admitido o demasiado grande.');
 
     const [ins, base, hist] = await Promise.all([
       admin.from('radar_instrucciones').select('titulo,contenido').eq('user_id', uid).eq('activa', true).order('creado_en'),
@@ -156,7 +201,7 @@ Deno.serve(async (req: Request) => {
       datos = `TEMA: ${tema}\nÁNGULO: ${angulo || '(propón uno nuevo, distinto a los del historial)'}\nNOTAS: ${corto(b.notas, 4000)}`;
     } else if (accion === 'consultor') {
       const texto = corto(b.texto, 40000);
-      if (!texto && !adj.length) throw new Aviso('Pega el resultado o adjunta una imagen.');
+      if (!texto && !adj.length && !rutas.length) throw new Aviso('Pega el resultado o adjunta un archivo.');
       datos = `RESULTADO DEL TRABAJO Y MÉTRICAS:\n${texto || '(ver adjunto)'}`;
     } else if (accion === 'modificar') {
       const cambio = corto(b.indicacion, 4000);
@@ -173,6 +218,20 @@ Deno.serve(async (req: Request) => {
     const { data: hayCupo, error: cupoErr } = await admin.rpc('radar_contar_uso', { p_user: uid, p_limite: LIMITE_DIARIO });
     if (cupoErr) throw new Aviso('No se pudo comprobar el límite de uso.', 500);
     if (!hayCupo) throw new Aviso(`Llegaste al límite de ${LIMITE_DIARIO} usos por día.`, 429);
+
+    let total = 0;
+    for (const ruta of rutas) {
+      const { data: blob, error } = await admin.storage.from(BUCKET).download(ruta);
+      if (error || !blob) throw new Aviso('No se encontró el archivo subido. Vuelve a pulsar Revisar.', 404);
+      total += blob.size;
+      if (total > MAX_BYTES || !MIMES.test(blob.type)) throw new Aviso('Los archivos superan 50 MB o tienen un formato no admitido.');
+      adj.push({ mime: blob.type, blob });
+    }
+    if (accion === 'consultor') { // limpieza de archivos de hace más de un día
+      const { data: viejos } = await admin.storage.from(BUCKET).list(uid, { limit: 100 });
+      const borrar = (viejos ?? []).filter((o) => Date.now() - Date.parse(o.created_at) > 86_400_000).map((o) => `${uid}/${o.name}`);
+      if (borrar.length) await admin.storage.from(BUCKET).remove(borrar);
+    }
 
     const bloque = (l: any[]) => l.map((x) => `## ${x.titulo}\n${x.contenido}`).join('\n\n');
     const prompt = `TAREA: ${TAREAS[accion]}\n\nFORMA DEL JSON:\n${FORMAS[accion]}\n\nREGLAS GENERALES:\n${bloque(base.data!)}\n\nINSTRUCCIONES DEL USUARIO:\n${bloque(ins.data!).slice(0, 120000)}\n\nHISTORIAL YA PRODUCIDO:\n${hist.data!.map((h) => `- ${h.creado_en.slice(0, 10)} | ${h.tema} | ${h.angulo}`).join('\n') || '(vacío)'}\n\n${datos}`;
