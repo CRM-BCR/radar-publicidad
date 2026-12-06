@@ -66,24 +66,27 @@ async function subirAGemini(key: string, blob: Blob, mime: string, nombres: stri
   return { fileData: { mimeType: mime, fileUri: file.uri } };
 }
 
-async function llamarGemini(prompt: string, adj: Adjunto[]) {
+async function llamarGemini(prompt: string, adj: Adjunto[], plazo: number) {
   const key = Deno.env.get('GEMINI_API_KEY');
   if (!key) throw new Aviso('Falta guardar GEMINI_API_KEY en los secretos de Supabase.', 500);
   const nombres: string[] = [];
   try {
     const partes: unknown[] = [{ text: prompt }];
     for (const a of adj) partes.push(a.blob ? await subirAGemini(key, a.blob, a.mime, nombres) : { inlineData: { mimeType: a.mime, data: a.data } });
-    return await generar(key, partes);
+    return await generar(key, partes, plazo);
   } finally {
     await Promise.allSettled(nombres.map((n) => fetch(`${GOOGLE}/v1beta/${n}`, { method: 'DELETE', headers: { 'x-goog-api-key': key } })));
   }
 }
 
-async function generar(key: string, partes: unknown[]) {
+async function generar(key: string, partes: unknown[], plazo: number) {
   const modelos = [Deno.env.get('GEMINI_MODEL'), 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'].filter(Boolean) as string[];
   let ultimo = 0, detalle = '';
   for (const m of modelos) {
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+    let r: Response;
+    try {
+      r = await fetch(`${GOOGLE}/v1beta/models/${m}:generateContent`, {
+      signal: AbortSignal.timeout(plazo),
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
@@ -91,7 +94,11 @@ async function generar(key: string, partes: unknown[]) {
         contents: [{ role: 'user', parts: partes }],
         generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 32768 },
       }),
-    });
+      });
+    } catch (e) {
+      console.error(m, 'sin respuesta a tiempo', String(e));
+      ultimo = 504; continue;
+    }
     if (r.ok) {
       const j = await r.json();
       return { modelo: m, texto: (j.candidates?.[0]?.content?.parts ?? []).filter((p: any) => !p.thought).map((p: any) => p.text ?? '').join('') };
@@ -151,20 +158,44 @@ async function guardarPieza(admin: any, uid: string, id: string, resultado: unkn
   if (error) throw new Aviso('No se pudo guardar el cambio. Inténtalo de nuevo.', 500);
 }
 
+// La IA puede tardar más de un minuto: se envían espacios cada pocos segundos para que la conexión no se corte.
+// Por eso la respuesta siempre es 200 y los errores van en el campo "error".
+function conLatido(trabajo: Promise<Response>) {
+  const texto = trabajo.then((r) => r.text()).catch(() => JSON.stringify({ error: 'Error interno' }));
+  (globalThis as any).EdgeRuntime?.waitUntil(texto);
+  const enc = new TextEncoder();
+  let reloj = 0;
+  const cuerpo = new ReadableStream({
+    start(c) {
+      c.enqueue(enc.encode(' '));
+      reloj = setInterval(() => { try { c.enqueue(enc.encode(' ')); } catch { clearInterval(reloj); } }, 8000);
+      texto.then((t) => { clearInterval(reloj); try { c.enqueue(enc.encode(t)); c.close(); } catch { /* el navegador ya se fue */ } });
+    },
+    cancel() { clearInterval(reloj); },
+  });
+  return new Response(cuerpo, { headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return json({ error: 'Método no permitido' }, 405);
+  const entrada = await req.text();
+  return conLatido(atender(req.headers.get('Authorization') ?? '', entrada));
+});
+
+async function atender(autorizacion: string, entrada: string): Promise<Response> {
   try {
     const url = Deno.env.get('SUPABASE_URL')!;
     const admin = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
-    const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
+    const token = autorizacion.replace(/^Bearer\s+/i, '');
     const { data: auth } = await admin.auth.getUser(token);
     const uid = auth?.user?.id;
     if (!uid) return json({ error: 'Tu sesión venció. Sal y vuelve a entrar.' }, 401);
     const { data: u } = await admin.from('radar_usuarios').select('activo,debe_cambiar').eq('user_id', uid).maybeSingle();
     if (!u?.activo || u.debe_cambiar) return json({ error: 'Tu cuenta no está habilitada.' }, 403);
 
-    const b = await req.json().catch(() => ({}));
+    let b: any = {};
+    try { b = JSON.parse(entrada) ?? {}; } catch { /* cuerpo vacío */ }
     const accion = String(b.accion ?? '');
     if (accion === 'deshacer') {
       const p = await leerPieza(admin, uid, b);
@@ -219,7 +250,7 @@ Deno.serve(async (req: Request) => {
       const cambio = corto(b.indicacion, 4000);
       if (cambio.length < 3) throw new Aviso('Escribe qué quieres cambiar.');
       const p = await leerPieza(admin, uid, b);
-      const { _anterior, ...pieza } = p.resultado;
+      const { _anterior, _peticion, ...pieza } = p.resultado;
       const otra = parejaDe(p.parte, p.resultado);
       if (otra) modo = 'sincronizar';
       datos = `TEMA: ${p.tema}\nÁNGULO: ${p.angulo}\nPIEZA COMPLETA (solo contexto):\n${JSON.stringify(pieza).slice(0, 60000)}\n\nPARTE A MODIFICAR: ${p.clave}\nPARTE ACTUAL:\n${JSON.stringify(p.valor)}${otra ? `\n\nPARTE PAREJA: ${otra}\nCONTENIDO DE LA PAREJA:\n${JSON.stringify(p.resultado[otra])}` : ''}\n\nCAMBIO PEDIDO:\n${cambio}`;
@@ -250,7 +281,7 @@ Deno.serve(async (req: Request) => {
     const bloque = (l: any[]) => l.map((x) => `## ${x.titulo}\n${x.contenido}`).join('\n\n');
     const prompt = `TAREA: ${TAREAS[modo]}\n\nFORMA DEL JSON:\n${FORMAS[modo]}\n\nREGLAS GENERALES:\n${bloque(base.data!)}\n\nINSTRUCCIONES DEL USUARIO:\n${bloque(ins.data!).slice(0, 120000)}\n\nHISTORIAL YA PRODUCIDO:\n${hist.data!.map((h) => `- ${h.creado_en.slice(0, 10)} | ${h.tema} | ${h.angulo}`).join('\n') || '(vacío)'}\n\n${datos}`;
 
-    const ia = Deno.env.get('IA_PROVIDER') === 'claude' ? await llamarClaude(prompt, adj) : await llamarGemini(prompt, adj);
+    const ia = Deno.env.get('IA_PROVIDER') === 'claude' ? await llamarClaude(prompt, adj) : await llamarGemini(prompt, adj, accion === 'modificar' ? 45_000 : 80_000);
     let resultado: any;
     try { resultado = JSON.parse(ia.texto.replace(/^\s*```(?:json)?|```\s*$/g, '').trim()); }
     catch { throw new Aviso('La respuesta de la IA llegó incompleta. Inténtalo de nuevo.', 502); }
@@ -259,6 +290,11 @@ Deno.serve(async (req: Request) => {
       const p = await leerPieza(admin, uid, b); // se relee para no pisar otros cambios
       const v = resultado?.valor;
       const otra = parejaDe(p.parte, p.resultado);
+      const peticion = corto(b.peticion, 60);
+      if (peticion && p.resultado._peticion?.[p.clave] === peticion) { // petición repetida: ya se guardó
+        return json({ resultado: { valor: p.valor, pareja: otra ? { parte: otra, valor: p.resultado[otra] } : null, aviso: '' }, aviso: '' });
+      }
+      if (peticion) p.resultado._peticion = { ...(p.resultado._peticion ?? {}), [p.clave]: peticion };
       if (!valido(v, p.valor) || (otra && !valido(resultado.pareja, p.resultado[otra])) || (p.parte === 'prompts_imagenes' && typeof v.prompt !== 'string')) throw new Aviso('La IA devolvió el cambio en un formato no válido. Tu texto sigue igual; inténtalo de nuevo.', 502);
       p.resultado._anterior = { ...(p.resultado._anterior ?? {}), [p.clave]: p.valor };
       p.poner(v);
@@ -286,4 +322,4 @@ Deno.serve(async (req: Request) => {
     console.error(e);
     return json({ error: 'Error interno' }, 500);
   }
-});
+}
